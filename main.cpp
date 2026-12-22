@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <math.h>
 
-MYMOD(com.derail.gtasa, Derail Tabrakan, 0.4, Derail)
+MYMOD(com.derail.gtasa, Derail Tabrakan, 0.5, Derail)
 
 #define DIR_MODS "/sdcard/Android/data/com.rockstargames.gtasa/mods/"
 
@@ -21,9 +21,6 @@ static float minKmh     = 20.0f;
 static uintptr_t trainVtbl;
 static void* pending[8];
 static uint32_t* timeMs;
-static float maxJarak = 17.0f, maxSamping = 2.5f;
-struct Seen { void* car; void* engine; float x, y, z, kmh; uint32_t t; };
-static Seen seen[64];
 static void* (*FindEngine)(void*);
 
 #define AT(p, T, off) (*(T*)((uintptr_t)(p) + (off)))
@@ -59,44 +56,13 @@ static void Queue(void* engine)
     for(void*& p : pending) if(!p) { p = engine; return; }
 }
 
-// Deteksi sendiri tabrakan antar kereta (juga kereta NPC)
-static void CheckTrains(void* self, void* engine)
-{
-    float* m = AT(self, float*, 0x14);
-    if(!m) return;
-    float* pos = m + 12;      // posisi
-    float* fwd = m + 4;       // arah depan
-    float kmh = Kmh(self);
-    uint32_t now = *timeMs;
-    Seen* slot = &seen[0];
-
-    for(Seen& s : seen)
-    {
-        if(s.car == self) { slot = &s; continue; }
-        if(slot->car != self && s.t < slot->t) slot = &s;
-        if(!s.car || s.engine == engine || now - s.t > 200) continue;
-
-        float dx = s.x - pos[0], dy = s.y - pos[1], dz = s.z - pos[2];
-        float depan = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
-        float samping2 = dx*dx + dy*dy + dz*dz - depan*depan;
-        // rel sebelah tidak dihitung
-        if(fabsf(depan) > maxJarak || samping2 > maxSamping * maxSamping) continue;
-        if(fmaxf(kmh, s.kmh) < minKmh) continue;
-
-        bool a = !(AT(self, uint16_t, OFF_TRAINFLAGS) & F_DERAILED);
-        if(a) { Log("tabrakan kereta", 0.0f, fmaxf(kmh, s.kmh)); Queue(engine); }
-        Queue(s.engine); // kalau sudah anjlok, tidak berpengaruh
-    }
-    *slot = { self, engine, pos[0], pos[1], pos[2], kmh, now };
-}
-
 DECL_HOOKv(DamageRecord, void* self, float impulse, void* other, void* col, float extra)
 {
     DamageRecord(self, impulse, other, col, extra);
 
     void* train = IsTrain(self) ? self : (IsTrain(other) ? other : NULL);
     if(!train || impulse < 20.0f) return;
-    if(IsTrain(self) && IsTrain(other) && FindEngine(self) == FindEngine(other)) return;
+    if(IsTrain(self) && IsTrain(other)) return; // kereta vs kereta dimatikan
     if(AT(train, uint16_t, OFF_TRAINFLAGS) & F_DERAILED) return;
 
     float kmh = fmaxf(Kmh(self), Kmh(other));
@@ -153,7 +119,6 @@ DECL_HOOKv(TrainProcess, void* self)
         p = NULL;
     }
     TrainProcess(self);
-    CheckTrains(self, engine);
     for(Wreck& w : wrecks) if(w.engine == engine) w.seen = *timeMs;
 }
 
@@ -168,8 +133,6 @@ ON_MOD_LOAD()
         {
             sscanf(line, "impulse=%f", &minImpulse);
             sscanf(line, "kmh=%f", &minKmh);
-            sscanf(line, "jarak=%f", &maxJarak);
-            sscanf(line, "samping=%f", &maxSamping);
             sscanf(line, "hapus=%f", &detikHapus);
         }
         fclose(f);
@@ -193,5 +156,5 @@ ON_MOD_LOAD()
     HOOK(TrainGen, gen);
     HOOK(DamageRecord, dmg);
     HOOK(TrainProcess, proc);
-    Log("plugin aktif v4", minImpulse, minKmh);
+    Log("plugin aktif v5", minImpulse, minKmh);
 }
