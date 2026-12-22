@@ -4,12 +4,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <math.h>
-#include <time.h>
-#include <atomic>
-#include <SLES/OpenSLES.h>
-#include <SLES/OpenSLES_Android.h>
 
-MYMOD(com.derail.gtasa, Derail Tabrakan, 0.3, Derail)
+MYMOD(com.derail.gtasa, Derail Tabrakan, 0.4, Derail)
 
 #define DIR_MODS "/sdcard/Android/data/com.rockstargames.gtasa/mods/"
 
@@ -118,7 +114,6 @@ static Wreck wrecks[16];
 static float detikHapus = 30.0f;
 static void (*RemoveTrain)(void*);
 static void* (*PlayerVehicle)(int, bool);
-static void* (*PlayerPed)(int);
 
 static void AddWreck(void* e)
 {
@@ -143,73 +138,6 @@ DECL_HOOKv(TrainGen)
     }
 }
 
-// ---- bel palang pintu ----
-static float jarakBel = 40.0f;
-static int16_t bel[22050];
-static std::atomic<uint32_t> lastNear(0);
-static std::atomic<bool> ringing(false);
-static SLAndroidSimpleBufferQueueItf queue;
-
-static uint32_t RealMs()
-{
-    timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000u + t.tv_nsec / 1000000;
-}
-
-static void BellDone(SLAndroidSimpleBufferQueueItf q, void*)
-{
-    if(RealMs() - lastNear < 500) (*q)->Enqueue(q, bel, sizeof(bel));
-    else ringing = false;
-}
-
-static void InitBell()
-{
-    for(int i = 0; i < 22050; ++i)
-    {
-        float t = (i % 11025) / 22050.0f; // dua "teng" per detik
-        float v = sinf(6.2832f*650*t) + 0.6f*sinf(6.2832f*1310*t) + 0.3f*sinf(6.2832f*2050*t);
-        bel[i] = (int16_t)(v * expf(-7*t) * fminf(1.0f, t*400) * 9000);
-    }
-    SLObjectItf engObj, mixObj, plObj;
-    SLEngineItf eng;
-    SLPlayItf play;
-    if(slCreateEngine(&engObj, 0, NULL, 0, NULL, NULL) != SL_RESULT_SUCCESS) return;
-    (*engObj)->Realize(engObj, SL_BOOLEAN_FALSE);
-    (*engObj)->GetInterface(engObj, SL_IID_ENGINE, &eng);
-    (*eng)->CreateOutputMix(eng, &mixObj, 0, NULL, NULL);
-    (*mixObj)->Realize(mixObj, SL_BOOLEAN_FALSE);
-
-    SLDataLocator_AndroidSimpleBufferQueue loc = { SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 1 };
-    SLDataFormat_PCM fmt = { SL_DATAFORMAT_PCM, 1, SL_SAMPLINGRATE_22_05,
-        SL_PCMSAMPLEFORMAT_FIXED_16, SL_PCMSAMPLEFORMAT_FIXED_16,
-        SL_SPEAKER_FRONT_CENTER, SL_BYTEORDER_LITTLEENDIAN };
-    SLDataSource src = { &loc, &fmt };
-    SLDataLocator_OutputMix om = { SL_DATALOCATOR_OUTPUTMIX, mixObj };
-    SLDataSink sink = { &om, NULL };
-    const SLInterfaceID ids[] = { SL_IID_ANDROIDSIMPLEBUFFERQUEUE };
-    const SLboolean req[] = { SL_BOOLEAN_TRUE };
-    if((*eng)->CreateAudioPlayer(eng, &plObj, &src, &sink, 1, ids, req) != SL_RESULT_SUCCESS) return;
-    if((*plObj)->Realize(plObj, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
-    (*plObj)->GetInterface(plObj, SL_IID_PLAY, &play);
-    (*plObj)->GetInterface(plObj, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &queue);
-    (*queue)->RegisterCallback(queue, BellDone, NULL);
-    (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING);
-}
-
-static void CheckBell(void* train)
-{
-    if(!queue || Kmh(train) < 5.0f || (AT(train, uint16_t, OFF_TRAINFLAGS) & F_DERAILED)) return;
-    void* ped = PlayerPed(-1);
-    float* a = AT(train, float*, 0x14);
-    if(!ped || !a || IsTrain(PlayerVehicle(-1, false))) return;
-    float* b = AT(ped, float*, 0x14);
-    if(!b) return;
-    float dx = a[12]-b[12], dy = a[13]-b[13], dz = a[14]-b[14];
-    if(dx*dx + dy*dy + dz*dz > jarakBel*jarakBel) return;
-    lastNear = RealMs();
-    if(!ringing.exchange(true)) (*queue)->Enqueue(queue, bel, sizeof(bel));
-}
-
 DECL_HOOKv(TrainProcess, void* self)
 {
     void* engine = FindEngine(self);
@@ -226,7 +154,6 @@ DECL_HOOKv(TrainProcess, void* self)
     }
     TrainProcess(self);
     CheckTrains(self, engine);
-    CheckBell(self);
     for(Wreck& w : wrecks) if(w.engine == engine) w.seen = *timeMs;
 }
 
@@ -244,7 +171,6 @@ ON_MOD_LOAD()
             sscanf(line, "jarak=%f", &maxJarak);
             sscanf(line, "samping=%f", &maxSamping);
             sscanf(line, "hapus=%f", &detikHapus);
-            sscanf(line, "bel=%f", &jarakBel);
         }
         fclose(f);
     }
@@ -263,11 +189,9 @@ ON_MOD_LOAD()
     uintptr_t gen = (uintptr_t)aml->GetSym(h, "_ZN6CTrain27DoTrainGenerationAndRemovalEv");
     RemoveTrain   = (void(*)(void*))aml->GetSym(h, "_ZN6CTrain21RemoveOneMissionTrainEPS_");
     PlayerVehicle = (void*(*)(int, bool))aml->GetSym(h, "_Z17FindPlayerVehicleib");
-    PlayerPed     = (void*(*)(int))aml->GetSym(h, "_Z13FindPlayerPedi");
-    if(!gen || !RemoveTrain || !PlayerVehicle || !PlayerPed) { Log("GAGAL: simbol tidak ada", 0, 0); return; }
-    InitBell();
+    if(!gen || !RemoveTrain || !PlayerVehicle) { Log("GAGAL: simbol tidak ada", 0, 0); return; }
     HOOK(TrainGen, gen);
     HOOK(DamageRecord, dmg);
     HOOK(TrainProcess, proc);
-    Log("plugin aktif v3", minImpulse, minKmh);
+    Log("plugin aktif v4", minImpulse, minKmh);
 }
