@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <math.h>
 
-MYMOD(com.derail.gtasa, Derail Tabrakan, 0.5, Derail)
+MYMOD(com.derail.gtasa, Derail Tabrakan, 0.6, Derail)
 
 #define DIR_MODS "/sdcard/Android/data/com.rockstargames.gtasa/mods/"
 
@@ -24,8 +24,6 @@ static uint32_t* timeMs;
 static void* (*FindEngine)(void*);
 
 #define AT(p, T, off) (*(T*)((uintptr_t)(p) + (off)))
-
-static void Log(const char* txt, float a, float b);
 
 static void Log(const char* txt, float a, float b)
 {
@@ -62,11 +60,14 @@ DECL_HOOKv(DamageRecord, void* self, float impulse, void* other, void* col, floa
 
     void* train = IsTrain(self) ? self : (IsTrain(other) ? other : NULL);
     if(!train || impulse < 20.0f) return;
-    if(IsTrain(self) && IsTrain(other)) return; // kereta vs kereta dimatikan
-    if(AT(train, uint16_t, OFF_TRAINFLAGS) & F_DERAILED) return;
+
+    bool duaKereta = IsTrain(self) && IsTrain(other);
+    // gerbong dalam satu rangkaian jangan dihitung tabrakan
+    if(duaKereta && FindEngine(self) == FindEngine(other)) return;
+    if(!duaKereta && (AT(train, uint16_t, OFF_TRAINFLAGS) & F_DERAILED)) return;
 
     float kmh = fmaxf(Kmh(self), Kmh(other));
-    Log("benturan", impulse, kmh);
+    Log(duaKereta ? "benturan kereta-kereta" : "benturan", impulse, kmh);
     if(impulse >= minImpulse && kmh >= minKmh)
     {
         if(IsTrain(self))  Queue(FindEngine(self));
@@ -156,5 +157,5 @@ ON_MOD_LOAD()
     HOOK(TrainGen, gen);
     HOOK(DamageRecord, dmg);
     HOOK(TrainProcess, proc);
-    Log("plugin aktif v5", minImpulse, minKmh);
+    Log("plugin aktif v6", minImpulse, minKmh);
 }
