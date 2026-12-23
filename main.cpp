@@ -77,7 +77,7 @@ DECL_HOOKv(DamageRecord, void* self, float impulse, void* other, void* col, floa
 // ---- hapus bangkai kereta ----
 struct Wreck { void* engine; uint32_t start, seen; };
 static Wreck wrecks[16];
-static float detikHapus = 120.0f;
+static float detikHapus = 130.0f;
 static void (*RemoveTrain)(void*);
 static void* (*PlayerVehicle)(int, bool);
 
