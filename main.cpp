@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <math.h>
 
-MYMOD(com.derail.gtasa, Derail Tabrakan, 0.6, Derail)
+MYMOD(com.derail.gtasa, Derail Tabrakan, 0.7, Derail)
 
 #define DIR_MODS "/sdcard/Android/data/com.rockstargames.gtasa/mods/"
 
@@ -105,8 +105,52 @@ DECL_HOOKv(TrainGen)
     }
 }
 
+// ---- cek tabrakan sendiri lewat jarak antar gerbong ----
+struct Car { void* car; uint32_t seen; };
+static Car cars[64];
+
+static void CekTabrakan(void* self)
+{
+    uint32_t now = *timeMs;
+    Car* slot = NULL;
+    for(Car& c : cars)
+    {
+        if(c.car == self) { slot = &c; break; }
+        if(!slot && (!c.car || now - c.seen > 100)) slot = &c;
+    }
+    if(!slot) return;
+    *slot = { self, now };
+
+    float* m = AT(self, float*, 0x14);
+    if(!m) return;
+    void* engine = FindEngine(self);
+
+    for(Car& c : cars)
+    {
+        if(!c.car || c.car == self || now - c.seen > 100 || !IsTrain(c.car)) continue;
+        void* lain = FindEngine(c.car);
+        if(lain == engine) continue;
+        float* n = AT(c.car, float*, 0x14);
+        if(!n) continue;
+
+        float dx = n[12] - m[12], dy = n[13] - m[13], dz = n[14] - m[14];
+        float depan   = dx * m[4] + dy * m[5] + dz * m[6];   // searah rel
+        float samping = dx * m[0] + dy * m[1] + dz * m[2];   // rel sebelah jangan kena
+        if(fabsf(depan) > 18.0f || fabsf(samping) > 2.5f || fabsf(dz) > 3.0f) continue;
+
+        float kmh = fmaxf(Kmh(self), Kmh(c.car));
+        if(kmh < minKmh) continue;
+        if((AT(engine, uint16_t, OFF_TRAINFLAGS) & F_DERAILED) &&
+           (AT(lain,   uint16_t, OFF_TRAINFLAGS) & F_DERAILED)) continue;
+        Log("tabrakan jarak", fabsf(depan), kmh);
+        Queue(engine);
+        Queue(lain);
+    }
+}
+
 DECL_HOOKv(TrainProcess, void* self)
 {
+    CekTabrakan(self);
     void* engine = FindEngine(self);
     for(void*& p : pending)
     {
@@ -157,5 +201,5 @@ ON_MOD_LOAD()
     HOOK(TrainGen, gen);
     HOOK(DamageRecord, dmg);
     HOOK(TrainProcess, proc);
-    Log("plugin aktif v6", minImpulse, minKmh);
+    Log("plugin aktif v7", minImpulse, minKmh);
 }
