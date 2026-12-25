@@ -1,11 +1,11 @@
-// Derail saat tabrakan - GTA SA Android 2.00 (32-bit), untuk AML
+// Derail saat tabrakan + rel rusak - GTA SA Android 2.00 (32-bit), untuk AML
 #include <mod/amlmod.h>
 #include <mod/logger.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <math.h>
 
-MYMOD(com.derail.gtasa, Derail Tabrakan, 0.7, Derail)
+MYMOD(com.derail.gtasa, Derail Tabrakan, 0.8, Derail)
 
 #define DIR_MODS "/sdcard/Android/data/com.rockstargames.gtasa/mods/"
 
@@ -87,9 +87,56 @@ static void AddWreck(void* e)
     for(Wreck& w : wrecks) if(!w.engine) { w = { e, *timeMs, *timeMs }; return; }
 }
 
+// ---- rel rusak ----
+struct Titik { float x, y, z; uint32_t dibuat; };
+static Titik rusak[8];
+static int nomor;
+static void* (*PlayerPed)(int);
+static float diamX, diamY;
+static uint32_t mulaiDiam;
+static bool sudahPasang;
+
+// berdiri diam 5 detik = pasang titik rel rusak
+static void CekPasangRusak()
+{
+    uint32_t now = *timeMs;
+    void* ped = PlayerPed(-1);
+    float* m = ped ? AT(ped, float*, 0x14) : NULL;
+    if(!m || PlayerVehicle(-1, false)) { mulaiDiam = now; return; }
+
+    if(fabsf(m[12] - diamX) > 0.5f || fabsf(m[13] - diamY) > 0.5f)
+    {
+        diamX = m[12]; diamY = m[13];
+        mulaiDiam = now;
+        sudahPasang = false;
+    }
+    else if(!sudahPasang && now - mulaiDiam > 5000)
+    {
+        rusak[nomor] = { m[12], m[13], m[14], now };
+        nomor = (nomor + 1) % 8;
+        sudahPasang = true;
+        Log("rel rusak dipasang", 0.0f, 0.0f);
+    }
+}
+
+static void CekRelRusak(void* self)
+{
+    float* m = AT(self, float*, 0x14);
+    if(!m || Kmh(self) < minKmh) return;
+    for(Titik& t : rusak)
+    {
+        if(!t.dibuat || *timeMs - t.dibuat > 120000) continue;
+        if(fabsf(m[12] - t.x) > 4.0f || fabsf(m[13] - t.y) > 4.0f ||
+           fabsf(m[14] - t.z) > 4.0f) continue;
+        void* engine = FindEngine(self);
+        if(!(AT(engine, uint16_t, OFF_TRAINFLAGS) & F_DERAILED)) Queue(engine);
+    }
+}
+
 DECL_HOOKv(TrainGen)
 {
     TrainGen();
+    CekPasangRusak();
     uint32_t now = *timeMs;
     void* car = PlayerVehicle(-1, false);
     for(Wreck& w : wrecks)
@@ -151,6 +198,7 @@ static void CekTabrakan(void* self)
 DECL_HOOKv(TrainProcess, void* self)
 {
     CekTabrakan(self);
+    CekRelRusak(self);
     void* engine = FindEngine(self);
     for(void*& p : pending)
     {
@@ -198,8 +246,10 @@ ON_MOD_LOAD()
     RemoveTrain   = (void(*)(void*))aml->GetSym(h, "_ZN6CTrain21RemoveOneMissionTrainEPS_");
     PlayerVehicle = (void*(*)(int, bool))aml->GetSym(h, "_Z17FindPlayerVehicleib");
     if(!gen || !RemoveTrain || !PlayerVehicle) { Log("GAGAL: simbol tidak ada", 0, 0); return; }
+    PlayerPed = (void*(*)(int))aml->GetSym(h, "_Z13FindPlayerPedi");
+    if(!PlayerPed) { Log("GAGAL: FindPlayerPed tidak ada", 0, 0); return; }
     HOOK(TrainGen, gen);
     HOOK(DamageRecord, dmg);
     HOOK(TrainProcess, proc);
-    Log("plugin aktif v7", minImpulse, minKmh);
+    Log("plugin aktif v8", minImpulse, minKmh);
 }
